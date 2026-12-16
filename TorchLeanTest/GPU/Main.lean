@@ -10,6 +10,7 @@ import TorchLeanTest.Harness.Runtime
 import TorchLeanTest.CUDA.Suite
 import TorchLeanTest.CUDA.KernelGradient
 import TorchLeanTest.CUDA.KernelIndex
+import TorchLeanTest.CUDA.TableLookup
 import TorchLeanTest.CUDA.MoE
 import TorchLeanTest.CUDA.Scheduler
 import TorchLeanTest.CUDA.Selections
@@ -54,6 +55,7 @@ def checks : List (String × IO Unit) :=
   [("runtime", runtime)] ++ CUDA.Suite.parts ++
   [ ("kernel-gradient", do for comparison in ← CUDA.KernelGradient.run do comparison)
   , ("kernel-index", CUDA.KernelIndex.run .cuda)
+  , ("table-lookup", CUDA.TableLookup.run .cuda)
   , ("block-rounding", Verification.BlockRounding.run .cuda)
   , ("moe", CUDA.MoE.run .cuda)
   , ("scheduler", CUDA.Scheduler.run .cuda)

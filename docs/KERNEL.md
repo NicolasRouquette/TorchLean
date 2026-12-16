@@ -118,7 +118,10 @@ converts with `__ull2float_rn` and `__ull2double_rn`. HIP defines the four intri
 which truncate on `[0, 2^64)` and round an index to nearest even, so the same text compiles with
 hipRTC. A configured format converts in the template, from its exact value. The interpolation of a
 coordinate into a uniform table, which reads the samples of the segment `⌊u⌋` it falls in, is then
-one kernel (`TorchLeanTest/CUDA/KernelIndex.lean`).
+one kernel (`TorchLeanTest/CUDA/KernelIndex.lean`). `Kernel.TableLookup.program`
+(`TorchLean/NN/Kernel/TableLookup.lean`) is that interpolation in a table of several layers, with
+the layer index a third input and both clamps computed on indices, and `Buffer.tableLookup`
+(`TorchLean/NN/LibTorch/TableLookup.lean`) runs it on resident binary32 or binary64 buffers.
 
 ### What is not compiled
 
