@@ -23,8 +23,13 @@ checks on the others (`TorchLeanTest.Harness.runChecks`); each check's output is
 when it ends, with its time. Without LibTorch it prints
 `CUDA kernels: skipped (LibTorch not linked)`. Two variables turn a skip into a failure:
 `TORCHLEAN_REQUIRE_INTEROP=1` when a Python package a check needs is missing, and
-`TORCHLEAN_REQUIRE_CUDA=1` when LibTorch is not linked. A suite built with LibTorch (`-Kcuda=true`
-or `-Krocm=true`) fails when no usable GPU device is visible. The CUDA rules hold for every
+`TORCHLEAN_REQUIRE_CUDA=1` when LibTorch is not linked or the bridge runs on the host. A suite
+built with LibTorch (`-Kcuda=true` or `-Krocm=true`) fails when the bridge selected no device. With
+a CPU-only SDK, or with `TORCHLEAN_LIBTORCH_DEVICE=cpu`, the bridge runs on the host: the CUDA
+checks are skipped there, since they run generated kernels throughout, which need a CUDA device,
+and the suite runs the host-bridge checks instead (`CUDA/HostBridge.lean`, and
+`gpu_checks host-bridge` alone); `TORCHLEAN_REQUIRE_NATIVE=1` fails the run unless the bridge
+selected a device, a CUDA device or the host. The CUDA rules hold for every
 selector (`examples`, `checks`) and for `tree_tests` (`TorchLeanTest.Harness.Runtime.cudaChecks`).
 The Python rule holds in the suite's checks that need `numpy` and `onnx` (with `jax` and `torch` for
 the ONNX import), `numpy` and `safetensors` (with `torch` and `transformers` for the Hugging Face

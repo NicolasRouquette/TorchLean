@@ -21,4 +21,5 @@ public def main : IO Unit := do
   if ← TorchLeanTest.Harness.Runtime.cudaChecks then
     TorchLeanTest.Tree.Suite.runCUDA (← TorchLeanTest.Tree.Suite.run)
   else
-    IO.println "tree checks: a build without LibTorch has no device checks"
+    IO.println "tree checks: a build without LibTorch or with its bridge on the host has no \
+      device checks"

@@ -32,6 +32,7 @@ public import TorchLeanTest.CUDA.MoE
 public import TorchLeanTest.CUDA.ParameterAliases
 public import TorchLeanTest.CUDA.Scheduler
 public import TorchLeanTest.CUDA.KernelGradient
+public import TorchLeanTest.CUDA.HostBridge
 public import TorchLeanTest.CUDA.Selections
 public import TorchLeanTest.CUDA.IndexData
 public import TorchLeanTest.CUDA.TapeData
@@ -301,9 +302,13 @@ def run (cuda : Bool) : IO Unit := do
   IO.println "== TorchLean: curated tests =="
   Harness.runChecks cuda checks
   unless cuda do
-    -- `cudaChecks` gives `false` only for a build without LibTorch.
-    runUnlinked
-    IO.println "  CUDA kernels: skipped (LibTorch not linked)"
+    -- `cudaChecks` gives `false` for a build without LibTorch and for a bridge on the host.
+    if ← Harness.Runtime.hostBridge then
+      CUDA.HostBridge.run
+      IO.println "  CUDA kernels: skipped (the LibTorch bridge runs on the host)"
+    else
+      runUnlinked
+      IO.println "  CUDA kernels: skipped (LibTorch not linked)"
   IO.println "== TorchLean: all curated tests passed =="
 
 /-- The checks of the example families `names`, or of every family when there are none, alone: on
