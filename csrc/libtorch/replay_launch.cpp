@@ -791,6 +791,8 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_replay_begin(b_lean_obj_arg object
       return lean_box(0);
     };
     if (!replaying || rec.state == Recording::State::Off) return eager(nullptr);
+    // A graph is a CUDA device's: on the host every step runs eagerly.
+    if (torchlean::on_host()) return eager("the bridge runs on the host");
     // The count first, odd while a setter runs: any change after it shows at the end.
     const auto generation = torchlean::settings_generation();
     if (generation % 2) return eager("a setting is changing");

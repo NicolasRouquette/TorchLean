@@ -15,7 +15,9 @@
 #include <ATen/core/Tensor.h>
 // A ROCm torch keeps the CUDA names, `c10::cuda` and `at::cuda`, in headers made from the CUDA
 // ones, with HIP's types.
-#if defined(TORCHLEAN_ROCM)
+#if !TORCHLEAN_LIBTORCH_CUDA
+// A CPU-only SDK has neither the CUDA headers nor the CUDA caching allocator.
+#elif defined(TORCHLEAN_ROCM)
 #include <ATen/hip/HIPContextLight.h>
 #include <ATen/hip/MemPool.h>
 #include <ATen/hip/PeerToPeerAccess.h>
@@ -45,6 +47,7 @@
 
 namespace torchlean __attribute__((visibility("hidden"))) {
 namespace unstable {
+#if TORCHLEAN_LIBTORCH_CUDA
 namespace {
 
 namespace allocator = c10::cuda::CUDACachingAllocator;
@@ -69,6 +72,7 @@ void check_allocator_abi() {
 }
 
 }  // namespace
+#endif
 
 void initialize(bool deterministic) {
   auto& context = at::globalContext();
@@ -136,6 +140,17 @@ void set_setting(std::uint32_t id, bool value) {
 
 bool deterministic() { return at::globalContext().deterministicAlgorithms(); }
 
+tensor_identity identity(void* tensor) {
+  // A handle of the Stable ABI points at an `at::Tensor`
+  // (torch's `tensor_handle_to_tensor_pointer`).
+  const auto& value = *static_cast<const at::Tensor*>(tensor);
+  const auto& storage = value.storage();
+  return {value.unsafeGetTensorImpl(), storage.unsafeGetStorageImpl(), value.use_count(),
+          storage.use_count(), value.is_neg() || value.is_conj()};
+}
+
+#if TORCHLEAN_LIBTORCH_CUDA
+
 device_stats allocator_stats(std::int32_t device) {
   check_allocator_abi();
   const auto stats = allocator::getDeviceStats(static_cast<c10::DeviceIndex>(device));
@@ -167,8 +182,6 @@ void reset_peak_stats(std::int32_t device) {
 }
 
 void record_stream(void* tensor, void* stream, std::int32_t device) {
-  // A handle of the Stable ABI points at an `at::Tensor`
-  // (torch's `tensor_handle_to_tensor_pointer`).
   const auto& value = *static_cast<const at::Tensor*>(tensor);
   value.record_stream(c10::cuda::getStreamFromExternal(static_cast<device_stream>(stream),
                                                        static_cast<c10::DeviceIndex>(device)));
@@ -177,13 +190,6 @@ void record_stream(void* tensor, void* stream, std::int32_t device) {
 void enable_peer_access(std::int32_t device, std::int32_t peer) {
   (void)at::cuda::get_p2p_access(static_cast<c10::DeviceIndex>(device),
                                  static_cast<c10::DeviceIndex>(peer));
-}
-
-tensor_identity identity(void* tensor) {
-  const auto& value = *static_cast<const at::Tensor*>(tensor);
-  const auto& storage = value.storage();
-  return {value.unsafeGetTensorImpl(), storage.unsafeGetStorageImpl(), value.use_count(),
-          storage.use_count(), value.is_neg() || value.is_conj()};
 }
 
 const char* graphs_unsupported() {
@@ -288,6 +294,46 @@ void prepare_blas_lt() {
 void clear_blas_workspaces(void* stream) {
   at::cuda::clearCublasWorkspacesForStream(static_cast<device_stream>(stream));
 }
+
+#else
+
+// A CPU-only SDK has no CUDA caching allocator: its statistics read zero, emptying its cache does
+// nothing, and what needs a CUDA device throws. The bridge's callers refuse on the host before
+// they reach the calls that throw (`torchlean::require_cuda`).
+namespace {
+
+[[noreturn]] void no_cuda(const char* what) {
+  throw std::runtime_error(std::string("LibTorch: ") + what +
+                           " needs a CUDA device, and the LibTorch SDK is CPU-only");
+}
+
+}  // namespace
+
+device_stats allocator_stats(std::int32_t) { return {0, 0, 0, 0}; }
+void empty_cache() {}
+double memory_fraction(std::int32_t) { no_cuda("the allocator's memory fraction"); }
+void set_memory_fraction(double, std::int32_t) { no_cuda("the allocator's memory fraction"); }
+void reset_peak_stats(std::int32_t) {}
+void record_stream(void*, void*, std::int32_t) { no_cuda("a stream"); }
+void enable_peer_access(std::int32_t, std::int32_t) { no_cuda("a copy between devices"); }
+const char* graphs_unsupported() { return "a CPU-only LibTorch SDK"; }
+pool_id new_graph_pool() { no_cuda("a graph replay"); }
+void begin_device_pool(std::int32_t, pool_id, stream_filter) { no_cuda("a graph replay"); }
+void end_device_pool(std::int32_t, pool_id) {}
+void release_device_pool(std::int32_t, pool_id) {}
+int device_pool_uses(std::int32_t, pool_id) { return 0; }
+std::optional<std::size_t> held_bytes(std::int32_t, pool_id, void*,
+                                      const std::vector<const void*>&) {
+  return std::nullopt;
+}
+void mark_capture(std::int32_t, bool) {}
+void begin_host_pool(pool_id, stream_filter) { no_cuda("a graph replay"); }
+void end_host_pool(pool_id) {}
+void release_host_pool(pool_id) {}
+void prepare_blas_lt() {}
+void clear_blas_workspaces(void*) {}
+
+#endif
 
 }  // namespace unstable
 }  // namespace torchlean

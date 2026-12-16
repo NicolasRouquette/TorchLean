@@ -20,6 +20,8 @@ set(Torch_DIR "${TORCHLEAN_LIBTORCH_HOME}/share/cmake/Torch")
 set(Caffe2_DIR "${TORCHLEAN_LIBTORCH_HOME}/share/cmake/Caffe2")
 list(PREPEND CMAKE_PREFIX_PATH "${TORCHLEAN_LIBTORCH_HOME}")
 find_package(Torch REQUIRED CONFIG PATHS "${Torch_DIR}" NO_DEFAULT_PATH)
+# 1 for a GPU-enabled SDK (torch_cuda, or torch_hip with rocm=true) and 0 for a CPU-only one.
+set(TORCHLEAN_LIBTORCH_CUDA 1)
 if(TORCHLEAN_ROCM)
   if(NOT TARGET torch_hip)
     message(FATAL_ERROR "rocm=true requires a ROCm-enabled LibTorch SDK (torch_hip is missing).")
@@ -28,13 +30,17 @@ if(TORCHLEAN_ROCM)
   find_package(hiprtc REQUIRED CONFIG)
   set(torchlean_gpu_definition USE_ROCM)
   set(torchlean_runtime_compiler hiprtc.cpp)
-else()
+elseif(TARGET torch_cuda)
   find_package(CUDAToolkit REQUIRED)
-  if(NOT TARGET torch_cuda)
-    message(FATAL_ERROR "cuda=true requires a CUDA-enabled LibTorch SDK (torch_cuda is missing).")
-  endif()
   set(torchlean_gpu_definition USE_CUDA)
   set(torchlean_runtime_compiler nvrtc.cpp)
+else()
+  # A CPU-only SDK exports no torch_cuda. The bridge then runs on the host (torchlean::on_host):
+  # it needs no CUDA toolkit, driver or NVRTC, and compiles without the CUDA shims.
+  set(TORCHLEAN_LIBTORCH_CUDA 0)
+  set(torchlean_gpu_definition "")
+  set(torchlean_runtime_compiler "")
+  message(STATUS "TorchLean: CPU-only LibTorch SDK; the bridge runs on the host")
 endif()
 
 # A ROCm wheel bundles the ROCm libraries in torch/lib under unversioned names, which torch's own
@@ -160,6 +166,12 @@ set(torchlean_sdk_link_check [=[
     return tensor.numel() == 1 && c10::cuda::device_count() >= 0 ? 0 : 1;
   }
 ]=])
+if(NOT TORCHLEAN_LIBTORCH_CUDA)
+  string(REPLACE "#include <c10/cuda/CUDAFunctions.h>" "" torchlean_sdk_link_check
+    "${torchlean_sdk_link_check}")
+  string(REPLACE " && c10::cuda::device_count() >= 0" "" torchlean_sdk_link_check
+    "${torchlean_sdk_link_check}")
+endif()
 if(TORCHLEAN_ROCM)
   # A ROCm torch keeps the names of `c10::cuda` in its HIP headers.
   string(REPLACE "c10/cuda/CUDAFunctions.h" "c10/hip/HIPFunctions.h" torchlean_sdk_link_check
@@ -197,11 +209,12 @@ add_library(torchlean_libtorch SHARED
   unstable.cpp
 )
 # USE_CUDA declares the CUDA shims (device guards and streams), and USE_ROCM the same shims in a
-# ROCm torch.
+# ROCm torch. A CPU-only SDK has neither.
 set_source_files_properties(${torchlean_stable_sources} PROPERTIES
   COMPILE_DEFINITIONS "TORCH_TARGET_VERSION=0x020d000000000000;${torchlean_gpu_definition}")
 add_dependencies(torchlean_libtorch torchlean_sdk_link_check)
-target_compile_definitions(torchlean_libtorch PRIVATE TORCHLEAN_LIBTORCH)
+target_compile_definitions(torchlean_libtorch PRIVATE TORCHLEAN_LIBTORCH
+  TORCHLEAN_LIBTORCH_CUDA=${TORCHLEAN_LIBTORCH_CUDA})
 if(TORCHLEAN_ROCM)
   target_compile_definitions(torchlean_libtorch PRIVATE TORCHLEAN_ROCM)
 endif()
@@ -220,9 +233,11 @@ if(TORCHLEAN_ROCM)
     target_link_libraries(torchlean_libtorch PRIVATE
       "$<LINK_LIBRARY:torchlean_needed,${torchlean_rocm_providers}>")
   endif()
-else()
+elseif(TORCHLEAN_LIBTORCH_CUDA)
   target_link_libraries(torchlean_libtorch PRIVATE ${TORCH_LIBRARIES}
     CUDA::nvrtc CUDA::cuda_driver)
+else()
+  target_link_libraries(torchlean_libtorch PRIVATE ${TORCH_LIBRARIES})
 endif()
 set_target_properties(torchlean_libtorch PROPERTIES
   POSITION_INDEPENDENT_CODE ON
@@ -255,6 +270,7 @@ TORCH_COMPILE_OPTIONS=${torch_compile_options}
 TORCH_COMPILE_DEFINITIONS=${torch_compile_definitions}
 TORCH_LIBRARIES=${TORCH_LIBRARIES}
 TORCHLEAN_ROCM=${TORCHLEAN_ROCM}
+TORCHLEAN_LIBTORCH_CUDA=${TORCHLEAN_LIBTORCH_CUDA}
 CXX_STANDARD=${CMAKE_CXX_STANDARD}
 CXX_COMPILER=${CMAKE_CXX_COMPILER}
 CXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID}

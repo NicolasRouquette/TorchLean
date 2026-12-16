@@ -311,14 +311,24 @@ TORCHLEAN_API void initialize();
 // tensors are made there.
 TORCHLEAN_API std::int32_t device_index();
 
-inline Device device() { return Device(kCUDA, device_index()); }
+// Whether the bridge runs on the host. It is decided once, at the first query: the host when
+// `TORCHLEAN_LIBTORCH_DEVICE=cpu` or the SDK is CPU-only, CUDA devices otherwise (`controls.cpp`).
+// On the host every buffer is a host tensor, ATen's CPU kernels compute, and no device guard,
+// stream, generated kernel or graph is used.
+TORCHLEAN_API bool on_host();
+
+// Throws unless the bridge runs on a CUDA device. An entry point with no host implementation calls
+// it first, so that on the host it fails naming `feature` rather than inside a CUDA call.
+TORCHLEAN_API void require_cuda(const char* feature);
+
+inline Device device() { return on_host() ? Device(kCPU) : Device(kCUDA, device_index()); }
 
 // One export's run on this thread. An export runs on the device of its buffers: the first buffer
 // it reads (`tensor`, or `on` for a handle read directly) makes that device current, so the
 // tensors the export makes afterwards (`options`) and the kernels it launches are on it, and a
 // buffer on any other device fails the export. An export without buffer arguments, such as an
 // upload, runs on the selected device. That device is current while the operation lives, and the
-// previous one afterwards.
+// previous one afterwards. On the host there is one device and no guard.
 class TORCHLEAN_API Operation {
  public:
   Operation();
@@ -333,8 +343,12 @@ class TORCHLEAN_API Operation {
 };
 // The running export reads a buffer on CUDA device `index`.
 TORCHLEAN_API void on(std::int32_t index);
-// The running export reads `value`, which must be a CUDA tensor.
+// The running export reads `value`, which must be a CUDA tensor, or on the host a host tensor.
 inline void on(const Tensor& value) {
+  if (on_host()) {
+    TORCHLEAN_CHECK(!value.is_cuda(), "LibTorch: expected a host buffer");
+    return;
+  }
   TORCHLEAN_CHECK(value.is_cuda(), "LibTorch: expected a CUDA buffer");
   on(value.get_device_index());
 }
@@ -534,9 +548,10 @@ Tensor host_words(b_lean_obj_arg bytes, ScalarType dtype, const char* what);
 lean_obj_res word_bytes(const Tensor& x, std::optional<ScalarType> dtype = std::nullopt);
 
 /// `host.to(options().dtype(dtype), false, true)`: a copy of `host` on the selected device in
-/// `dtype`. The copy blocks, so the host storage may change once it returns.
+/// `dtype`. The copy blocks, so the host storage may change once it returns. On the host the copy
+/// is a host tensor of its own, and no upload is counted.
 inline Tensor device_copy(const Tensor& host, ScalarType dtype) {
-  profiler::counts.upload_bytes += byte_size(host);
+  if (!on_host()) profiler::counts.upload_bytes += byte_size(host);
   return aten<"to.dtype_layout">(host, options().dtype(dtype), false, true);
 }
 
@@ -709,16 +724,19 @@ struct MatmulLaunch {
 TORCHLEAN_API MatmulLaunch matmul_source(const std::string& owner, const std::string& key,
                                          b_lean_obj_arg generate);
 
-// The number of visible CUDA devices, 0 when the driver cannot be initialized.
+// The number of visible CUDA devices, 0 when the driver cannot be initialized and 0 for a CPU-only
+// SDK.
 int device_count();
 
 // The compute capability of CUDA device `index`, `10 * major + minor` (80 on an A100).
 uint32_t compute_capability(int32_t index);
 
 // The operation's device's free memory, or its total memory if `total`, as the driver reports it.
+// 0 on the host.
 uint64_t memory_info(bool total);
 
-// Returns when the operation's device has finished all its work.
+// Returns when the operation's device has finished all its work. Host work is synchronous, so on
+// the host it returns at once.
 void synchronize();
 
 inline void require(bool condition, const char* message) {

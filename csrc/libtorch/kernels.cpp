@@ -526,6 +526,7 @@ namespace {
 Tensor run_source(const Source& source, const std::vector<Tensor>& inputs, ScalarType scalar,
                   uint64_t count, uint64_t stride, bool checked,
                   std::optional<uint64_t> workers, uint64_t lanes) {
+  require_cuda("a generated kernel");
   TORCHLEAN_CHECK(stride > 0 && stride <= INT64_MAX && count <= INT64_MAX / stride,
                   "kernel: invalid scalar width or output extent");
   TORCHLEAN_CHECK(count * stride <= SIZE_MAX / element_size(scalar),
@@ -599,12 +600,17 @@ Tensor run_kernel(const KernelText& source, const std::vector<Tensor>& inputs, S
   return run_source(source_of(source), inputs, scalar, count, stride, checked, workers, lanes);
 }
 
+// The generated kernels run on a CUDA device only: on the host each of the entry points below
+// throws (`require_cuda`), which an `IO` export returns as its error and `attempt` as
+// `Except.error`.
 rows_kernel compile_rows(b_lean_obj_arg source) {
+  require_cuda("a generated kernel");
   KernelText kept;
   return compile_kernel(lean_source(source, kept));
 }
 
 void launch_rows(const rows_kernel& handle, std::vector<launch>& launches) {
+  require_cuda("a generated kernel");
   const int32_t index = device_index();
   const auto stream = static_cast<gpu::stream>(current_stream(index));
   enqueue(*static_cast<const CompiledKernel*>(handle.get()), launches, stream, index,
@@ -615,6 +621,7 @@ void launch_rows(const rows_kernel& handle, std::vector<launch>& launches) {
 
 void enqueue_rows(const KernelText& source, std::vector<launch>& launches,
                   const std::vector<Tensor>& tensors) {
+  require_cuda("a generated kernel");
   const int32_t index = device_index();
   const auto kernel = compile_kernel(source_of(source));
   replay::retain(kernel);
@@ -624,6 +631,7 @@ void enqueue_rows(const KernelText& source, std::vector<launch>& launches,
 }
 
 void copy_from_host(const Tensor& destination, const void* source) {
+  require_cuda("a queued copy from the host");
   TORCHLEAN_CHECK(destination.is_cuda() && destination.is_contiguous(),
                   "LibTorch: a host copy needs a contiguous device tensor");
   const int32_t index = destination.get_device_index();
@@ -693,6 +701,7 @@ class Event {
 }  // namespace
 
 Tensor copy_between_devices(const Tensor& source, int32_t target) {
+  require_cuda("a copy between devices");
   const int32_t from = source.get_device_index();
   TORCHLEAN_CHECK(source.is_cuda() && source.is_contiguous() && from != target,
                   "LibTorch: a copy between devices needs a contiguous tensor of another device");
@@ -755,8 +764,20 @@ Tensor copy_between_devices(const Tensor& source, int32_t target) {
 
 using namespace torchlean;
 
-// The GPU runtime the bridge is built against and its release, such as `CUDA 13.0`.
+#if !TORCHLEAN_LIBTORCH_CUDA
+// A CPU-only SDK has no runtime compiler: nothing reaches this, since `compile_kernel`'s callers
+// refuse on the host first.
+std::string torchlean::compiler::compile(const std::string&, const std::string&) {
+  fail("kernel: the LibTorch SDK is CPU-only and has no runtime compiler");
+}
+#endif
+
+// The GPU runtime the bridge is built against and its release, such as `CUDA 13.0`, or `host`
+// for a CPU-only SDK.
 extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_platform() {
+#if !TORCHLEAN_LIBTORCH_CUDA
+  return lean_io_result_mk_ok(lean_mk_string(gpu::platform));
+#endif
   const std::string platform = std::string(gpu::platform) + " " +
                                std::to_string(gpu::release_major) + "." +
                                std::to_string(gpu::release_minor);

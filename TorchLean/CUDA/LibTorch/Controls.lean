@@ -9,10 +9,16 @@ module
 import TorchLean.Tensor.Bytes
 
 /-!
-# LibTorch CUDA Runtime Controls
+# LibTorch Runtime Controls
 
-Effectful configuration and readback for TorchLean's LibTorch bridge. The settings are process-wide
-requests to the native runtime, so configure them before concurrent runtime work. Neither IEEE
+Effectful configuration and readback for TorchLean's LibTorch bridge. The bridge runs on CUDA
+devices or on the host, and selects which once, at its first query: the host when
+`TORCHLEAN_LIBTORCH_DEVICE=cpu` or when the LibTorch SDK is CPU-only, and otherwise the visible
+CUDA devices. `TORCHLEAN_LIBTORCH_DEVICE=cuda` insists on a CUDA device, and a CUDA-enabled SDK
+with no visible device selects nothing rather than the host. `deviceKind` reports the choice, and
+the controls below that act on CUDA devices say what they do on the host. The settings are
+process-wide requests to the native runtime, so configure them before concurrent runtime work.
+Neither IEEE
 precision nor strict determinism establishes a reference reduction order, correct rounding of every
 operation, or bit agreement with FloatLib.
 
@@ -21,7 +27,8 @@ device, whatever device is selected, and fails when its buffers are on different
 (`Buffer.toDevice` copies one). The selected device is where a thread makes buffers from host data:
 uploads, constants and random tensors. `setDevice` selects it for the process, `setThreadDevice`
 for the calling thread until its next selection and `withDevice` for the calling thread during one
-action, so several threads can each work on a device of their own.
+action, so several threads can each work on a device of their own. The host is one device without
+an index: on the host bridge every buffer is in host memory and a device selection fails.
 
 TorchLean owns its tape and selected local VJPs, and these controls never enable LibTorch autograd.
 They keep every native tensor in its hardware dtype and select no FloatLib format. `version` reports
@@ -70,14 +77,36 @@ is not linked. -/
 opaque version : IO String
 
 /-- The GPU runtime the bridge is built against and its release, `"CUDA 13.0"` or `"HIP 7.2"`,
-which with `version` names the backend of the admission table (`TorchLean.Backend.Admission`), or
-`"unavailable"` when LibTorch is not linked. -/
+which with `version` names the backend of the admission table (`TorchLean.Backend.Admission`),
+`"host"` when the SDK is CPU-only, or `"unavailable"` when LibTorch is not linked. -/
 @[never_extract, extern "torchlean_libtorch_platform"]
 opaque platform : IO String
 
-/-- Number of CUDA devices visible to the linked runtime, or zero without LibTorch. -/
+/-- Number of CUDA devices visible to the linked runtime, or zero without LibTorch or with a
+CPU-only SDK. A visible device need not be where the bridge runs: see `deviceKind`. -/
 @[never_extract, extern "torchlean_libtorch_device_count"]
 opaque deviceCount : IO UInt32
+
+/-- The kind of device the bridge runs on. -/
+inductive DeviceKind where
+  /-- CUDA devices. `RuntimeStatus.query` says whether one is usable. -/
+  | cuda
+  /-- The host, through ATen's CPU kernels: a CPU-only SDK, or `TORCHLEAN_LIBTORCH_DEVICE=cpu`. -/
+  | host
+  deriving DecidableEq, Repr
+
+@[never_extract, extern "torchlean_libtorch_device_kind"]
+private opaque deviceKindRaw : IO UInt32
+
+/-- The kind of device the bridge selected. A build without LibTorch reads `.cuda`, and its
+`RuntimeStatus.query` reads `.notLinked`. -/
+@[no_expose] def deviceKind : IO DeviceKind := do
+  return if (← deviceKindRaw) == 1 then .host else .cuda
+
+/-- Why the bridge selected no device, or the empty string when it selected one or LibTorch is not
+linked. -/
+@[never_extract, extern "torchlean_libtorch_unavailable_reason"]
+opaque unavailableReason : IO String
 
 /-- The compute capability of CUDA device `device` as `10 * major + minor`, or zero. -/
 @[never_extract, extern "torchlean_libtorch_compute_capability"]
@@ -93,8 +122,9 @@ capability, which is what the CUDA tests use this for. -/
   let code ← getDeviceCapabilityRaw device
   pure (code / 10, code % 10)
 
-/-- Index of the device selected for the calling thread: the one `withDevice` selected for it,
-else the process's (`setDevice`). This read alone does not establish availability. -/
+/-- Index of the CUDA device selected for the calling thread: the one `withDevice` selected for it,
+else the process's (`setDevice`). This read alone does not establish availability, and the host
+has no index. -/
 @[never_extract, extern "torchlean_libtorch_get_device"]
 opaque currentDevice : IO UInt32
 
@@ -127,12 +157,14 @@ private opaque getMemoryFractionRaw : IO Float
 @[never_extract, extern "torchlean_libtorch_set_memory_fraction"]
 private opaque setMemoryFractionRaw (fraction : Float) : IO Unit
 
-/-- Wait for the selected CUDA device's work, propagating native errors through `IO`. -/
+/-- Wait for the selected CUDA device's work, propagating native errors through `IO`. Host work
+is synchronous, so on the host it returns at once. -/
 @[never_extract, extern "torchlean_libtorch_synchronize"]
 opaque synchronize : IO Unit
 
 /-- Release unused native allocator cache blocks. Live tensors, saved forward state and library
-workspaces such as cuBLAS's keep their memory, so allocated and reserved bytes can stay nonzero. -/
+workspaces such as cuBLAS's keep their memory, so allocated and reserved bytes can stay nonzero.
+The host has no native cache, so on the host it returns at once. -/
 @[never_extract, extern "torchlean_libtorch_empty_cache"]
 opaque emptyCache : IO Unit
 
@@ -162,9 +194,11 @@ Select the process's device: where every thread that is not inside `withDevice` 
 host data (uploads, constants, random tensors) from now on.
 
 Buffers that exist stay on their device and operations on them run there, so the selection may
-change while buffers are alive. The call moves no buffer.
+change while buffers are alive. The call moves no buffer. On the host, index 0 names the host and
+the call does nothing; any other index fails.
 -/
 @[no_expose] def setDevice (device : UInt32) : IO Unit := do
+  if device == 0 && (← deviceKind) == .host then return
   let count ← deviceCount
   unless device < count do
     throw <| IO.userError s!"LibTorch: CUDA device {device} is outside the visible count {count}"
@@ -178,10 +212,13 @@ Only the calling thread is affected: other threads, tasks started by `action` in
 own selection, so threads can work on different devices at once. Buffers made before stay on their
 device, and `action` may use them.
 
+On the host, index 0 names the host and `action` runs as it is; any other index fails.
+
 The body is exposed, so a proof about a program that runs inside `withDevice` can unfold it; it
 selects and restores through `setThreadDevice`.
 -/
 def withDevice {β : Type} (device : UInt32) (action : IO β) : IO β := do
+  if device == 0 && (← deviceKind) == .host then return ← action
   let count ← deviceCount
   unless device < count do
     throw <| IO.userError s!"LibTorch: CUDA device {device} is outside the visible count {count}"

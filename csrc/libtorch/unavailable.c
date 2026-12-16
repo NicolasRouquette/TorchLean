@@ -39,6 +39,11 @@ LEAN_EXPORT lean_obj_res torchlean_libtorch_version(void) {
   return lean_io_result_mk_ok(lean_mk_string("unavailable"));
 }
 
+// Without LibTorch no device was refused, so there is no reason to give.
+LEAN_EXPORT lean_obj_res torchlean_libtorch_unavailable_reason(void) {
+  return lean_io_result_mk_ok(lean_mk_string(""));
+}
+
 LEAN_EXPORT lean_obj_res torchlean_libtorch_platform(void) {
   return lean_io_result_mk_ok(lean_mk_string("unavailable"));
 }

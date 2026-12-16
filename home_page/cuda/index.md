@@ -53,6 +53,11 @@ Run the numerical and native-boundary test suite:
 TORCHLEAN_REQUIRE_CUDA=1 scripts/lake.sh -Kcuda=true test
 ```
 
+With a CPU-only LibTorch SDK, such as pip's CPU package, the same backend runs on the host with no
+CUDA toolkit, for the operations that launch no generated kernel; `TORCHLEAN_REQUIRE_NATIVE=1`
+requires it there (see
+[the host bridge](https://github.com/lean-dojo/TorchLean/blob/main/csrc/libtorch/README.md#the-host-bridge)).
+
 Run the CUDA sanitizer suite after changing the native adapter:
 
 ```bash

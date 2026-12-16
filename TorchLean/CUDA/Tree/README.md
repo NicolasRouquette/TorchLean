@@ -59,7 +59,7 @@ the term. Folds over types with list fields and over mutual blocks are written b
 
 `Fold.run` folds an arena in device memory, and falls back to the host on the downloaded arena
 when a read fails on the device. `Hylo.run` and `Unfold.run` use the device when LibTorch and a
-device are present, and the host otherwise. Each takes a `Scalar` instance whose arithmetic is
+CUDA device are present, and the host otherwise, also when the LibTorch bridge runs on the host. Each takes a `Scalar` instance whose arithmetic is
 that of the fold, hylomorphism or unfold (the premise `native`, proved by `rfl` for the folds of
 `Fold.of`). `Unfold.buildDevice` leaves the arena it builds in device memory, where `Fold.run`
 can fold it. Tables of correctly rounded functions inside kernels are described in

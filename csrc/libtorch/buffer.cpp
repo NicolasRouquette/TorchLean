@@ -20,6 +20,8 @@ namespace torchlean {
 
 // An uninitialized vector of `size` entries of `dtype` in pinned host memory.
 Tensor pinned_host(int64_t size, ScalarType dtype) {
+  // Pinned memory is the CUDA host allocator's: on the host it is ordinary host memory.
+  if (on_host()) return aten<"empty.memory_format">({size}, tensor_options{}.dtype(dtype));
   const int64_t stride = 1;
   AtenTensorHandle handle = nullptr;
   check(aoti_torch_empty_strided_pinned(1, &size, &stride, code(dtype),
@@ -162,6 +164,8 @@ Tensor upload_entries(b_lean_obj_arg object, ScalarType dtype, size_t n,
   }
   auto pinned = pinned_host(size, dtype);
   torchlean::stage(object, dtype, pinned, kind);
+  // On the host the staged vector is the buffer's storage: nothing is uploaded.
+  if (torchlean::on_host()) return pinned;
   torchlean::profiler::counts.upload_bytes += torchlean::byte_size(pinned);
   return aten<"to.dtype_layout">(pinned, tensor_options{}.device(torchlean::device()), true, true);
 }
@@ -563,7 +567,7 @@ Tensor narrowed(const Tensor& value, ScalarType dtype) {
 static const Tensor& stored_tensor(const torchlean_cuda_buffer* buffer) {
   TORCHLEAN_CHECK(buffer->tensor.has_value(), "LibTorch: buffer has been released");
   const auto& value = *buffer->tensor;
-  TORCHLEAN_CHECK(value.is_cuda() && native_real(value.scalar_type()),
+  TORCHLEAN_CHECK(value.is_cuda() != on_host() && native_real(value.scalar_type()),
                   "LibTorch: expected a CUDA real buffer");
   TORCHLEAN_CHECK(value.numel() == static_cast<int64_t>(buffer->size),
                   "LibTorch: buffer size disagrees with storage");
@@ -592,7 +596,8 @@ size_t tape_count(uint64_t count) {
 }
 
 torchlean_cuda_buffer* owned(Tensor value) {
-  TORCHLEAN_CHECK(value.defined() && value.is_cuda() && native_real(value.scalar_type()),
+  TORCHLEAN_CHECK(value.defined() && value.is_cuda() != on_host() &&
+                      native_real(value.scalar_type()),
                   "LibTorch: expected a CUDA real result");
   auto buffer = std::make_unique<torchlean_cuda_buffer>();
   buffer->tensor = run_of(std::move(value));
@@ -608,7 +613,7 @@ lean_obj_res box(Tensor value) {
 }
 
 lean_obj_res encoded(Tensor value, b_lean_obj_arg format, size_t width) {
-  TORCHLEAN_CHECK(value.is_cuda() && value.scalar_type() == kByte && width > 0 &&
+  TORCHLEAN_CHECK(value.is_cuda() != on_host() && value.scalar_type() == kByte && width > 0 &&
                   value.numel() % width == 0, "encoded buffer: invalid storage extent");
   const size_t count = tape_count(static_cast<uint64_t>(value.numel()) / width);
   auto buffer = std::make_unique<torchlean_cuda_buffer>();
@@ -884,12 +889,14 @@ extern "C" LEAN_EXPORT uint8_t torchlean_cuda_buffer_dtype(b_lean_obj_arg object
   });
 }
 
-// The CUDA device that holds a buffer's storage, read from its record (`torchlean::state`).
+// The CUDA device that holds a buffer's storage, read from its record (`torchlean::state`). The
+// host has no index, and a host buffer reads 0.
 extern "C" LEAN_EXPORT uint32_t torchlean_cuda_buffer_device(b_lean_obj_arg object) {
   TORCHLEAN_REPLAY_NEUTRAL;
   return torchlean::state([&]() -> uint32_t {
     const auto* buffer = torchlean_cuda_buffer_unbox(object);
     TORCHLEAN_CHECK(buffer->tensor.has_value(), "device: released buffer");
+    if (torchlean::on_host()) return uint32_t{0};
     return static_cast<uint32_t>(buffer->tensor->get_device_index());
   });
 }
@@ -914,6 +921,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_buffer_to_device(
   TORCHLEAN_REPLAY_CALL(false, crosses(object, index), torchlean_cuda_buffer_to_device, object,
                         index);
   return torchlean::invoke([&] {
+    torchlean::require_cuda("a copy to a CUDA device");
     TORCHLEAN_CHECK(index < static_cast<uint32_t>(device_count()),
                     "toDevice: CUDA device ", index, " does not exist");
     const auto* buffer = torchlean_cuda_buffer_unbox(object);

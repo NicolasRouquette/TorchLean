@@ -6,8 +6,12 @@
 // streams, graphs and events (`replay_log.h`) and the profiler's timed events (`controls.cpp`);
 // torch's own work goes through torch. Each name is one call of each runtime with the same
 // arguments and meaning, and the comments say where the two differ. Runtime compilation is
-// `compiler.h`.
-#if defined(TORCHLEAN_ROCM)
+// `compiler.h`. With a CPU-only LibTorch SDK (`TORCHLEAN_LIBTORCH_CUDA` is 0) there is no GPU
+// runtime: the names exist so that the callers compile, every call fails with `unavailable`, and
+// the bridge, which then runs on the host (`torchlean::host`), refuses the work that would reach
+// one before it does (`torchlean::require_cuda`).
+#if !TORCHLEAN_LIBTORCH_CUDA
+#elif defined(TORCHLEAN_ROCM)
 #include <hip/hip_runtime_api.h>
 #include <hip/hip_version.h>
 #else
@@ -24,7 +28,73 @@
 namespace torchlean __attribute__((visibility("hidden"))) {
 namespace gpu {
 
-#if defined(TORCHLEAN_ROCM)
+#if !TORCHLEAN_LIBTORCH_CUDA
+
+using status = int;
+inline constexpr status ok = 0;
+inline constexpr status unavailable = 1;
+using context = int;
+using module = struct no_module*;
+using function = struct no_function*;
+using stream = struct no_stream*;
+using event = struct no_event*;
+using graph = struct no_graph*;
+using graph_exec = struct no_graph_exec*;
+using address = std::uintptr_t;
+enum capture_status { not_capturing, capturing };
+inline constexpr char platform[] = "host";
+inline constexpr char driver[] = "GPU runtime";
+inline constexpr std::uint64_t timer_resolution_ns = 0;
+inline constexpr int release_major = 0;
+inline constexpr int release_minor = 0;
+
+inline const char* message(status) { return "the LibTorch SDK is CPU-only"; }
+inline status count(int* devices) {
+  *devices = 0;
+  return ok;
+}
+inline status retain(context*, std::int32_t) { return unavailable; }
+inline status set_current(context) { return unavailable; }
+inline status capability(int*, int*, std::int32_t) { return unavailable; }
+inline status architecture(std::string*, std::int32_t) { return unavailable; }
+inline status grid_dimension(std::uint64_t*, std::int32_t) { return unavailable; }
+inline std::uint64_t grid_extent(std::uint64_t dimension, std::uint64_t) { return dimension; }
+inline status synchronize() { return unavailable; }
+inline status memory(std::size_t*, std::size_t*) { return unavailable; }
+inline void unload(context, module) {}
+inline status load(module*, const void*) { return unavailable; }
+inline status find(function*, module, const char*) { return unavailable; }
+inline status block_limit(int*, function) { return unavailable; }
+inline status launch(function, unsigned, unsigned, stream, void**) { return unavailable; }
+inline status copy_from_host(address, const void*, std::size_t, stream) { return unavailable; }
+inline status copy(address, address, std::size_t, stream) { return unavailable; }
+inline status copy_peer(address, context, address, context, std::size_t, stream) {
+  return unavailable;
+}
+inline status fill(address, unsigned char, std::size_t, stream) { return unavailable; }
+inline status stream_synchronize(stream) { return unavailable; }
+inline status create(stream*) { return unavailable; }
+inline status destroy(stream) { return unavailable; }
+inline status begin_capture(stream) { return unavailable; }
+inline status end_capture(stream, graph*) { return unavailable; }
+inline status capture_info(stream, capture_status*, std::uint64_t*) { return unavailable; }
+inline status is_capturing(stream, capture_status*) { return unavailable; }
+inline status nodes(graph, std::size_t*) { return unavailable; }
+inline status instantiate(graph_exec*, graph) { return unavailable; }
+inline status destroy(graph) { return unavailable; }
+inline status destroy(graph_exec) { return unavailable; }
+inline status launch(graph_exec, stream) { return unavailable; }
+inline status create(event*) { return unavailable; }
+inline status create_timed(event*) { return unavailable; }
+inline status elapsed(float*, event, event) { return unavailable; }
+inline status destroy(event) { return unavailable; }
+inline status record(event, stream) { return unavailable; }
+inline status wait(stream, event) { return unavailable; }
+inline status event_synchronize(event) { return unavailable; }
+inline bool capture_error(status) { return false; }
+inline status take_runtime_error() { return ok; }
+
+#elif defined(TORCHLEAN_ROCM)
 
 using status = hipError_t;
 inline constexpr status ok = hipSuccess;

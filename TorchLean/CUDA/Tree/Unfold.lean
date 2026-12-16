@@ -481,17 +481,17 @@ hold more than `capacity` rows or more than `Expansion.deviceCapacity`. -/
     (native : U.arithmetic = scalar.arithmetic := by rfl) : IO (Option (DeviceArena α)) :=
   U.buildNodes capacity roots inputs U.tag U.nodeIndex U.nodeScalar native
 
-/-- The values of the roots `roots`, with the arrays `inputs` as the inputs. With LibTorch and a
-usable device they are decoded from the arena of `Unfold.buildDevice` copied to the host.
-Otherwise, or when the device gives `none`, they are `Unfold.results` on the host at the capacity
-`min capacity Expansion.deviceCapacity`, which are the reference values by `Unfold.results_eq`.
-On the device it fails as `Unfold.buildDevice` does, and when a root of the device arena does not
-decode. -/
+/-- The values of the roots `roots`, with the arrays `inputs` as the inputs. On a usable CUDA
+device they are decoded from the arena of `Unfold.buildDevice` copied to the host. Otherwise, the
+host bridge included, or when the device gives `none`, they are `Unfold.results` on the host at
+the capacity `min capacity Expansion.deviceCapacity`, which are the reference values by
+`Unfold.results_eq`. On the device it fails as `Unfold.buildDevice` does, and when a root of the
+device arena does not decode. -/
 @[no_expose] def run [scalar : Kernel.Scalar α] (U : Unfold σ α T m s) (capacity : Nat)
     (roots : Arena.Level α) (inputs : Array (Array α))
     (native : U.arithmetic = scalar.arithmetic := by rfl) :
     IO (Array (Except Kernel.Error (Σ i, T i))) := do
-  if (← LibTorch.RuntimeStatus.query) = .nativeAvailable then
+  if ← LibTorch.cudaAvailable then
     if let some d ← U.buildDevice capacity roots inputs native then
       let a ← d.download
       let some xs := (Array.range roots.tag.size).mapM fun k => a.decodeRow T a.levels.size 0 k
