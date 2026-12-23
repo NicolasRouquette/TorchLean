@@ -13,7 +13,9 @@ public import TorchLean.CUDA.Kernel.Emit.Binary
 
 A `Launch` is one generated kernel: the CUDA source of a typed expression in a scalar format,
 emitted once by `Launch.of`, `Kernel.CUDA.emit` for a native format and `Kernel.CUDA.emitBinary`
-for a configured binary one, and the number of operands the source reads. Its operands are indexed
+for a configured binary one, and the number of operands the source reads. `Launch.ofStored` emits
+a native kernel whose operands and output are stored in another native format than it computes
+in. Its operands are indexed
 reads, so they may have any sizes. Where the operands live is the transport's choice, and the same
 launch runs on either: `Launch.runBytes` uploads complete words from host byte arrays and returns
 the output's words, and `Launch.runBuffers` (`TorchLean.CUDA.LibTorch.Buffer`) reads resident
@@ -68,6 +70,17 @@ with its words. -/
 def Launch.ofScalar {α : Type} (scalar : Scalar α) (inputs : Nat)
     (expr : Expr α [.index] .scalar) : Except String Launch :=
   Launch.of scalar.precision (fun x => (scalar.toBits x).toNat) inputs expr
+
+/-- The launch of `expr`, computed in the native format `format`, over `inputs` operands stored in
+the native format `storage`, whose output is stored in `storage` too. Each element is converted to
+`format` when it is read and each result to `storage` when it is written
+(`Kernel.CUDA.emitStored`), so with binary32 storage and binary64 arithmetic an element is widened
+exactly and a result rounded once. The launch has the format `storage`, the format of its operands,
+and runs on either transport. -/
+@[no_expose] def Launch.ofStored {α : Type} (storage format : CUDA.Format) (bits : α → Nat)
+    (inputs : Nat) (expr : Expr α [.index] .scalar) : Except String Launch := do
+  let source ← Kernel.CUDA.emitStored storage format (fun x => (bits x).toUInt64) inputs expr
+  pure ⟨.native storage, inputs, source.text, expr.readsAt 0⟩
 
 @[never_extract, extern "torchlean_kernel_run_bytes"]
 private opaque executeBytes (source : @& String) (format : UInt32) (width : UInt64)
