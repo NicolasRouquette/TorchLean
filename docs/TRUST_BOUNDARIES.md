@@ -1299,6 +1299,32 @@ peer access, a replay's capture, the cuBLAS workspaces and tensor identity are c
   headers' release; on another, a replay counts the storages of the values its graphs keep in their
   place.
 
+### Imports of a GPU-Enabled SDK Only
+
+The entries of the two lists above that the library imports only when it is built against a
+GPU-enabled SDK. A library built against a CPU-only SDK, where the bridge runs on the host
+(`TorchLean.LibTorch.deviceKind`), imports every other entry and none of these, and does not link
+`libtorch_cuda.so`. `libtorch_abi.py --library` checks either build against its own list.
+
+- `aoti_torch_create_cuda_guard`, `aoti_torch_delete_cuda_guard`,
+  `aoti_torch_cuda_guard_set_index`, `aoti_torch_get_current_cuda_stream`,
+  `aoti_torch_create_cuda_stream_guard`, `aoti_torch_delete_cuda_stream_guard`,
+  `torch_get_current_cuda_blas_handle`: the device guards, streams and cuBLAS handle, which a
+  CPU-only SDK does not declare. `stable.h` defines them there as calls that fail, and no export
+  reaches one on the host.
+- `aoti_torch_get_strides`: read only for a replay's capture, which a CPU-only build compiles to
+  its refusal.
+- `at::_ops::record_stream::call`, `c10::cuda::getStreamFromExternal`, `at::cuda::get_p2p_access`,
+  `at::cuda::MemPool::graph_pool_handle`, `at::getHostAllocator`, `c10::cuda::CUDAStream::stream`,
+  `c10::cuda::CUDACachingAllocator::CUDAAllocatorConfig::parseArgs`,
+  `c10::utils::get_env[abi:cxx11]`, `at::cuda::getCurrentCUDABlasLtHandle`,
+  `at::cuda::getCUDABlasLtWorkspace`, `at::cuda::clearCublasWorkspacesForStream`,
+  `at::cuda::cublas_handle_stream_to_workspace`, `at::cuda::cublaslt_handle_stream_to_workspace`,
+  `c10::cuda::CUDACachingAllocator::allocator`: stream records, peer access, a replay's capture,
+  the cuBLAS workspaces and the CUDA caching allocator, in place of which `unstable.cpp` compiles
+  host definitions: statistics that read zero, an `emptyCache` that does nothing, and calls that
+  throw naming the CUDA device they need.
+
 ## Custom tensor computations
 
 ### Generated kernels

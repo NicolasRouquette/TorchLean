@@ -13,9 +13,13 @@
 // declares every entry, so the LibTorch definitions are compiled against these signatures, and
 // `unavailable.c` generates its definitions from them.
 
-// Status and settings. The status is 0 without LibTorch, 1 with LibTorch and a visible device,
-// 2 with LibTorch and none; settings read as off and memory statistics as zero.
+// Status and settings. The status is 0 without LibTorch, 1 with LibTorch and a selected device (a
+// visible CUDA device, or the host), 2 with LibTorch and none; the device kind is 0 without
+// LibTorch, 1 on the host and 2 on CUDA devices; settings read as off and memory statistics as
+// zero.
 TORCHLEAN_ABI_ZERO(lean_box_uint32, torchlean_cuda_runtime_status, void)
+TORCHLEAN_ABI_ZERO(lean_box_uint32, torchlean_libtorch_device_kind, void)
+TORCHLEAN_ABI_OWN(lean_obj_res, torchlean_libtorch_unavailable_reason, void)
 TORCHLEAN_ABI_OWN(lean_obj_res, torchlean_libtorch_version, void)
 TORCHLEAN_ABI_OWN(lean_obj_res, torchlean_libtorch_platform, void)
 TORCHLEAN_ABI_OWN(lean_obj_res, torchlean_runtime_collect_allocator, void)

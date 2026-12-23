@@ -11,6 +11,7 @@ import TorchLeanTest.CUDA.Suite
 import TorchLeanTest.CUDA.DeviceInfo
 import TorchLeanTest.CUDA.KernelGradient
 import TorchLeanTest.CUDA.KernelIndex
+import TorchLeanTest.CUDA.HostBridge
 import TorchLeanTest.CUDA.TableLookup
 import TorchLeanTest.CUDA.MoE
 import TorchLeanTest.CUDA.Scheduler
@@ -30,8 +31,9 @@ of `CUDA.Suite.run` under the name its time is printed under there, the derivati
 the bits of their CPU runs (`kernel-gradient`), the conversions between scalars and indices against
 the bits of their CPU runs (`kernel-index`), the GPT-2-small block in float32 against the proved
 bound on its rounding (`block-rounding`), the mixtures of experts (`moe`), the scheduler
-(`scheduler`), the bound on a session's kept selections (`selections`) and the tree kernels
-(`tree`). The other CUDA checks of `nn_tests_suite`, among them the CUDA trainings of the
+(`scheduler`), the bound on a session's kept selections (`selections`), the tree kernels
+(`tree`) and the checks of a bridge that runs on the host (`host-bridge`), which do nothing on a
+GPU. The other CUDA checks of `nn_tests_suite`, among them the CUDA trainings of the
 models, the CUDA steps of the example and model families against their host runs and the
 session-reference checks on CUDA, run only in `scripts/lake.sh -Kcuda=true exe nn_tests_suite`.
 Each check needs a build with LibTorch, `-Kcuda=true` or `-Krocm=true`, and a usable device, as
@@ -48,6 +50,8 @@ compute capability of each visible device. -/
 def runtime : IO Unit := do
   let count ← LibTorch.deviceCount
   IO.println s!"  {← LibTorch.platform}, torch {← LibTorch.version}, {count} visible devices"
+  IO.println s!"  the bridge runs on {match ← LibTorch.deviceKind with
+    | .cuda => "CUDA devices" | .host => "the host"}"
   for device in List.range count.toNat do
     let (major, minor) ← LibTorch.getDeviceCapability device.toUInt32
     IO.println s!"  device {device}: compute capability {major}.{minor}"
@@ -62,7 +66,8 @@ def checks : List (String × IO Unit) :=
   , ("moe", CUDA.MoE.run .cuda)
   , ("scheduler", CUDA.Scheduler.run .cuda)
   , ("selections", CUDA.Selections.run .cuda)
-  , ("tree", do Tree.Suite.runCUDA (← Tree.Suite.run)) ]
+  , ("tree", do Tree.Suite.runCUDA (← Tree.Suite.run))
+  , ("host-bridge", CUDA.HostBridge.run) ]
 
 end TorchLeanTest.GPU.Main
 
@@ -77,7 +82,8 @@ public def main (args : List String) : IO Unit := do
   | [name] =>
     let some (_, check) := TorchLeanTest.GPU.Main.checks.find? (·.1 == name)
       | throw <| IO.userError s!"gpu_checks: no check {name}; `gpu_checks list` names them"
-    -- With CUDA required, the policy fails unless a device is usable.
+    -- With CUDA required, the policy fails unless a device is selected. The host bridge counts
+    -- here, so that one check runs alone on it; `runtime` prints which device ran.
     discard <| IO.ofExcept (TorchLeanTest.Harness.Runtime.cudaPolicy true
       (← TorchLean.LibTorch.RuntimeStatus.query))
     -- As in `CUDA.Suite.run`, every replay's first launch is checked against its calls one by one.

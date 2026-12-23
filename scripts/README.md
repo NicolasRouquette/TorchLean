@@ -115,8 +115,11 @@ scripts/lake.sh -Kcuda=true lint
 ```
 
 `TORCHLEAN_REQUIRE_CUDA=1` makes the test suite and `tree_tests`, with any selector, fail on a build
-without LibTorch, and the sanitizer wrapper sets it; a CUDA build fails on a host with no usable
-CUDA device either way. GPU execution needs a supported visible device, and SDK configuration may
+without LibTorch or when the bridge runs on the host, and the sanitizer wrapper sets it; a build
+with a CUDA-enabled SDK fails on a host with no usable CUDA device either way. With a CPU-only SDK
+the bridge runs on the host ([the host bridge](../csrc/libtorch/README.md#the-host-bridge)), and
+`TORCHLEAN_REQUIRE_NATIVE=1` fails the run unless the bridge is linked and selected a device, a
+CUDA device or the host. GPU execution needs a supported visible device, and SDK configuration may
 probe the visible devices too. TorchLean builds one shared C++ adapter and needs no `nvcc` itself,
 though the SDK's CMake package may require a matching CUDA development toolkit and run its compiler
 during discovery.

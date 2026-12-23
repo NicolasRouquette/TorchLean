@@ -45,6 +45,39 @@ int selected_device() {
   return device >= 0 ? device : process_device.load();
 }
 
+// Where the bridge runs, decided once at the first query (`TORCHLEAN_LIBTORCH_DEVICE`): on the
+// host, on CUDA devices, or nowhere, with the reason.
+struct Selection {
+  bool host = false;
+  bool available = false;
+  std::string reason;
+};
+
+const Selection& selection() {
+  static const Selection chosen = [] {
+    Selection result;
+    const char* request = std::getenv("TORCHLEAN_LIBTORCH_DEVICE");
+    const std::string requested = request ? request : "";
+    if (requested == "cpu") {
+      result.host = result.available = true;
+    } else if (requested == "cuda" || requested.empty()) {
+#if TORCHLEAN_LIBTORCH_CUDA
+      result.available = device_count() > 0;
+      if (!result.available) result.reason = "no usable CUDA device is visible";
+#else
+      // A CPU-only SDK has no CUDA device to select, so unset selects the host.
+      result.host = result.available = requested.empty();
+      if (!result.available)
+        result.reason = "TORCHLEAN_LIBTORCH_DEVICE=cuda, and the LibTorch SDK is CPU-only";
+#endif
+    } else {
+      result.reason = "TORCHLEAN_LIBTORCH_DEVICE is `" + requested + "`; expected cpu or cuda";
+    }
+    return result;
+  }();
+  return chosen;
+}
+
 // Matrix products use `rgemm`, whose bits do not depend on the shape of the call.
 std::atomic<bool> reproducible_matmul{false};
 
@@ -515,9 +548,17 @@ void initialize() {
   std::call_once(initialization, [] {
     unstable::initialize(deterministic_reductions_requested());
     // An empty tensor on the device initializes torch's CUDA state, as
-    // `at::globalContext().lazyInitDevice(kCUDA)` does.
-    aten<"empty.memory_format">({0}, tensor_options{}.dtype(kByte).device(device()));
+    // `at::globalContext().lazyInitDevice(kCUDA)` does. The host has none to initialize.
+    if (!on_host())
+      aten<"empty.memory_format">({0}, tensor_options{}.dtype(kByte).device(device()));
   });
+}
+
+bool on_host() { return selection().host; }
+
+void require_cuda(const char* feature) {
+  if (on_host())
+    fail("LibTorch: ", feature, " needs a CUDA device, and the bridge runs on the host");
 }
 
 std::int32_t device_index() {
@@ -529,7 +570,7 @@ WithDevice::WithDevice(std::int32_t index) : previous_(thread_device) { thread_d
 WithDevice::~WithDevice() { thread_device = previous_; }
 
 Operation::Operation() : outer_device_(operation_device), outer_guard_(operation_guard) {
-  check(aoti_torch_create_cuda_guard(selected_device(), &guard_));
+  if (!on_host()) check(aoti_torch_create_cuda_guard(selected_device(), &guard_));
   operation_device = -1;
   operation_guard = guard_;
   if (operations == 0) ++profiler::counts.calls;
@@ -541,12 +582,12 @@ Operation::~Operation() {
   --operations;
   operation_guard = outer_guard_;
   operation_device = outer_device_;
-  aoti_torch_delete_cuda_guard(guard_);
+  if (guard_) aoti_torch_delete_cuda_guard(guard_);
 }
 
 void on(std::int32_t index) {
-  // Outside an export there is no operation whose device to keep.
-  if (operations == 0) return;
+  // Outside an export there is no operation whose device to keep, and the host is one device.
+  if (operations == 0 || on_host()) return;
   if (operation_device < 0) {
     check(aoti_torch_cuda_guard_set_index(operation_guard, index));
     operation_device = index;
@@ -576,23 +617,35 @@ Settings settings() {
 }  // namespace torchlean
 
 extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_runtime_status() {
-  return lean_io_result_mk_ok(lean_box_uint32(device_count() > 0 ? 1u : 2u));
+  return lean_io_result_mk_ok(lean_box_uint32(selection().available ? 1u : 2u));
 }
 
+// 1 on the host, 2 on CUDA devices; a build without LibTorch reads 0.
+extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_device_kind() {
+  return lean_io_result_mk_ok(lean_box_uint32(on_host() ? 1u : 2u));
+}
+
+// Why no device is selected, or the empty string when one is.
+extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_unavailable_reason() {
+  return lean_io_result_mk_ok(lean_mk_string(selection().reason.c_str()));
+}
+
+// The host has no device memory to report and no caching allocator: its statistics read zero.
 extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_allocator_device_free_bytes() {
   TORCHLEAN_REPLAY_NEUTRAL;
-  return io([] { return lean_box_uint64(memory_info(false)); });
+  return io([] { return lean_box_uint64(on_host() ? 0 : memory_info(false)); });
 }
 
 extern "C" LEAN_EXPORT lean_obj_res torchlean_cuda_allocator_device_total_bytes() {
   TORCHLEAN_REPLAY_NEUTRAL;
-  return io([] { return lean_box_uint64(memory_info(true)); });
+  return io([] { return lean_box_uint64(on_host() ? 0 : memory_info(true)); });
 }
 
 #define TORCHLEAN_ALLOCATOR_STAT(NAME, FIELD)                                         \
   extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_##NAME() {                 \
     TORCHLEAN_REPLAY_NEUTRAL;                                                       \
     return io([] {                                                                  \
+      if (on_host()) return lean_box_uint64(0);                                       \
       return lean_box_uint64(unstable::allocator_stats(torchlean::device_index()).FIELD); \
     });                                                                             \
   }
@@ -645,6 +698,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_get_device() {
 extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_set_device(uint32_t index) {
   TORCHLEAN_REPLAY_NEUTRAL;
   return io([&] {
+    require_cuda("a device selection");
     TORCHLEAN_CHECK(index < static_cast<uint32_t>(device_count()),
                     "LibTorch: selected CUDA device does not exist");
     process_device.store(static_cast<int>(index));
@@ -661,6 +715,9 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_set_thread_device(uint32_
   TORCHLEAN_REPLAY_NEUTRAL;
   return state_io([&] {
     initialize();
+    // Withdrawing a selection the host never had is allowed, so that `withDevice`'s restore and a
+    // caller that clears its selection work on either device kind.
+    if (next >= 0) require_cuda("a device selection");
     TORCHLEAN_CHECK(next < device_count(), "LibTorch: selected CUDA device does not exist");
     const uint32_t previous = static_cast<uint32_t>(thread_device + 1);
     thread_device = next;
@@ -701,6 +758,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_set_setting(
 extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_get_memory_fraction() {
   TORCHLEAN_REPLAY_NEUTRAL;
   return io([] {
+    require_cuda("the allocator's memory fraction");
     return lean_box_float(unstable::memory_fraction(torchlean::device_index()));
   });
 }
@@ -709,6 +767,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_set_memory_fraction(doubl
   return io([&] {
     TORCHLEAN_CHECK(std::isfinite(fraction) && fraction > 0.0 && fraction <= 1.0,
                     "LibTorch: memory fraction must be finite and in (0, 1]");
+    require_cuda("the allocator's memory fraction");
     unstable::set_memory_fraction(fraction, torchlean::device_index());
     return lean_box(0);
   });
@@ -717,7 +776,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_set_memory_fraction(doubl
 extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_synchronize() {
   TORCHLEAN_REPLAY_NEUTRAL;
   return io([] {
-    synchronize();
+    if (!on_host()) synchronize();
     return lean_box(0);
   });
 }
@@ -725,7 +784,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_synchronize() {
 extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_empty_cache() {
   TORCHLEAN_REPLAY_NEUTRAL;
   return io([] {
-    unstable::empty_cache();
+    if (!on_host()) unstable::empty_cache();
     return lean_box(0);
   });
 }
@@ -735,7 +794,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_empty_cache() {
 extern "C" LEAN_EXPORT lean_obj_res torchlean_libtorch_reset_peak_memory() {
   TORCHLEAN_REPLAY_NEUTRAL;
   return io([] {
-    const int count = device_count();
+    const int count = on_host() ? 0 : device_count();
     for (int index = 0; index < count; ++index) unstable::reset_peak_stats(index);
     return lean_box(0);
   });
@@ -790,7 +849,7 @@ extern "C" LEAN_EXPORT lean_obj_res torchlean_profiler_mark(uint32_t selection) 
     const int device = selection == 0 ? selected_device() : static_cast<int>(selection) - 1;
     TORCHLEAN_CHECK(selection <= static_cast<uint32_t>(count), "profiler: CUDA device ",
                     selection - 1, " does not exist");
-    if (count == 0) return lean_box_uint64(0);
+    if (count == 0 || on_host()) return lean_box_uint64(0);
     initialize();
     return lean_box_uint64(mark_on(device, true));
   });

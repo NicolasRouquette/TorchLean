@@ -469,8 +469,8 @@ deepest up (`Step.runBlocks`), with the arrays `inputs` as the inputs, packed on
   H.toStep.runBlocks d blocks native
 
 /-- The results of the roots `roots` under a hylomorphism, with the arrays `inputs` as its inputs.
-With LibTorch and a usable device they come from the device (`Hylo.runDevice`). Otherwise, or
-when the device gives `none`, they are `Hylo.results` on the host at the capacity
+On a usable CUDA device they come from the device (`Hylo.runDevice`). Otherwise, the host bridge
+included, or when the device gives `none`, they are `Hylo.results` on the host at the capacity
 `min capacity Expansion.deviceCapacity`, which are the reference results by `Hylo.results_eq`.
 On the device it fails as `Hylo.runDevice` does: when a source does not render or compile, as
 for an expression that reads an input at or past `inputs`, or when the roots do not have the
@@ -479,7 +479,7 @@ slots of the expansion. -/
     (roots : Arena.Level α) (inputs : Array (Array α))
     (native : H.arithmetic = scalar.arithmetic := by rfl) :
     IO (Array (Except Kernel.Error α)) := do
-  if (← LibTorch.RuntimeStatus.query) = .nativeAvailable then
+  if ← LibTorch.cudaAvailable then
     if let some vs ← H.runDevice capacity roots inputs native then
       return vs.map .ok
   return H.results (Kernel.Reader.ofArrays inputs) (min capacity Expansion.deviceCapacity) roots

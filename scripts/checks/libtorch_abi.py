@@ -20,11 +20,14 @@ rejects a CPU tensor beside CUDA tensors. `--write` regenerates the table from t
 those headers, and the list from that declaration file. `--library SO` also checks a built bridge:
 the operators it names are the table's, and it names no other `aten::` operator, the torch C shims
 it imports are the TRUST list, every other torch symbol it imports, apart from functions of the C++
-standard library, is under "Unstable Remainder", and it does not link the CUDA runtime. The imports
+standard library, is under "Unstable Remainder", and it does not link the CUDA runtime. A library
+built against a CPU-only SDK, which does not link `libtorch_cuda.so`, imports those entries except
+the ones under "Imports of a GPU-Enabled SDK Only", and none of these. The imports
 that are not torch's may be the C and C++ runtimes', Lean's runtime's, the CUDA driver API's and
 NVRTC's, and with `--rocm`, for a bridge built for a ROCm torch, the HIP runtime's and hipRTC's.
 With both options, the libraries of the torch package define every torch symbol the bridge imports,
-so the bridge loads with them. `scripts/lake.sh lint` runs the source checks, and the build runs
+so the bridge loads with them, and the package is GPU-enabled exactly when the library links its GPU
+library. `scripts/lake.sh lint` runs the source checks, and the build runs
 `--torch` and `--library` on the library it builds.
 
 Each bullet of a TRUST list names its entries in code spans, then gives one reason for all of them
@@ -46,6 +49,11 @@ TRUST = ROOT / "docs/TRUST_BOUNDARIES.md"
 SECTION = "## LibTorch Stable ABI"
 SCHEMAS, SHIMS, SHIM_OPERATORS, UNSTABLE = (
     "Dispatcher Schemas", "C Shims", "Operators Behind C Shims", "Unstable Remainder")
+# The entries of SHIMS and UNSTABLE that a library built against a CPU-only SDK does not import.
+GPU_ONLY = "Imports of a GPU-Enabled SDK Only"
+# The library of a GPU-enabled SDK that a bridge built against one links, and one built against a
+# CPU-only SDK does not.
+TORCH_GPU_RE = re.compile(r"\(NEEDED\).*\[libtorch_(?:cuda|hip)\.so\]")
 # The one source compiled against torch's C++ API. TRUST lists what it links, read from a library.
 UNSTABLE_SOURCES = {"unstable.cpp", "unstable.h"}
 LINE_LIMIT = 100
@@ -297,7 +305,11 @@ def compare(found: list[str], listed: list[str], found_in: str, listed_in: str) 
 def check_sources(trust: dict[str, list[str]]) -> list[str]:
     """The source-level checks: keys against the table, table and shims against TRUST, includes."""
     errors = [f"{TRUST.name} has no `### {title}` list under `{SECTION}`"
-              for title in (SCHEMAS, SHIMS, SHIM_OPERATORS, UNSTABLE) if title not in trust]
+              for title in (SCHEMAS, SHIMS, SHIM_OPERATORS, UNSTABLE, GPU_ONLY)
+              if title not in trust]
+    errors += [f"`{name}` is in TRUST's {GPU_ONLY} but not in its {SHIMS} or {UNSTABLE}"
+               for name in trust.get(GPU_ONLY, [])
+               if name not in trust.get(SHIMS, []) + trust.get(UNSTABLE, [])]
     table = read_table()
     keys = [key(schema) for schema in table]
     if keys != sorted(set(keys)):
@@ -382,13 +394,27 @@ def check_exports(library: Path, torch: Path, rocm: bool) -> list[str]:
         defined.update(line.split()[-1].partition("@")[0] for line in
                        tool("nm", "-D", "--defined-only", str(path)).splitlines())
     shims, others = torch_imports(library, rocm)
-    return [f"{torch} defines no `{name}`, which {library.name} imports"
-            for name in shims + others if name not in defined]
+    errors = [f"{torch} defines no `{name}`, which {library.name} imports"
+              for name in shims + others if name not in defined]
+    sdk_gpu = any((torch / "lib").glob("libtorch_cuda.so*")) or \
+        any((torch / "lib").glob("libtorch_hip.so*"))
+    if sdk_gpu != links_torch_gpu(library):
+        errors.append(f"{torch} is {'GPU-enabled' if sdk_gpu else 'CPU-only'}, but {library.name} "
+                      f"{'does not link' if sdk_gpu else 'links'} torch's GPU library")
+    return errors
+
+
+def links_torch_gpu(library: Path) -> bool:
+    """Whether `library` links torch's GPU library, so was built against a GPU-enabled SDK."""
+    return any(TORCH_GPU_RE.search(line)
+               for line in tool("readelf", "-d", str(library)).splitlines())
 
 
 def check_library(library: Path, trust: dict[str, list[str]], rocm: bool) -> list[str]:
     """A built bridge's operators, shims and torch imports against the table and TRUST, for a ROCm
-    build if `rocm`."""
+    build if `rocm`. A library that does not link torch's GPU library imports no entry of TRUST's
+    GPU-only list."""
+    absent = set() if links_torch_gpu(library) else set(trust.get(GPU_ONLY, []))
     data = library.read_bytes()
     keys = [key(schema) for schema in read_table()]
     named = sorted({(op + b"." + overload if overload else op).decode()
@@ -399,12 +425,13 @@ def check_library(library: Path, trust: dict[str, list[str]], rocm: bool) -> lis
                for name in sorted({op.decode() for op in LIBRARY_OPERATOR_RE.findall(data)})
                if name not in operators]
     shims, others = torch_imports(library, rocm)
-    errors += compare(shims, trust.get(SHIMS, []), f"the imports of {library.name}",
-                      f"TRUST's {SHIMS}")
+    errors += compare(shims, [name for name in trust.get(SHIMS, []) if name not in absent],
+                      f"the imports of {library.name}", f"TRUST's {SHIMS}")
     demangled = tool("c++filt", stdin="".join(name + "\n" for name in others)).splitlines()
     torch_names = {without_parameters(symbol) for symbol in demangled
                    if not (STANDARD_RE.match(symbol) and not TORCH_NAMESPACE_RE.search(symbol))}
-    errors += compare(sorted(torch_names), trust.get(UNSTABLE, []),
+    errors += compare(sorted(torch_names),
+                      [name for name in trust.get(UNSTABLE, []) if name not in absent],
                       f"the imports of {library.name}", f"TRUST's {UNSTABLE}")
     for line in tool("readelf", "-d", str(library)).splitlines():
         needed = re.search(r"\(NEEDED\).*\[(libcudart[^\]]*)\]", line)
@@ -451,8 +478,12 @@ def main() -> int:
     for error in errors:
         print(f"error: LibTorch ABI: {error}", file=sys.stderr)
     if not errors:
+        build = ""
+        if args.library:
+            build = (" (a GPU-enabled build)" if links_torch_gpu(args.library)
+                     else " (a CPU-only build)")
         print(f"OK: {len(read_table())} dispatcher schemas, the C shims and the operators behind "
-              f"them match TRUST.")
+              f"them match TRUST{build}.")
     return 1 if errors else 0
 
 

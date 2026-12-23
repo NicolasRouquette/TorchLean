@@ -67,8 +67,8 @@
 #include <utility>
 #include <vector>
 
-#if !defined(USE_CUDA) && !defined(USE_ROCM)
-#error "stable.h needs USE_CUDA or USE_ROCM: the bridge uses torch's device guard and stream shims"
+#if (defined(USE_CUDA) || defined(USE_ROCM)) != (TORCHLEAN_LIBTORCH_CUDA == 1)
+#error "stable.h needs USE_CUDA or USE_ROCM exactly for a GPU-enabled SDK (TORCHLEAN_LIBTORCH_CUDA=1): the bridge uses torch's device guard and stream shims"
 #endif
 static_assert(TORCH_FEATURE_VERSION >= TORCH_VERSION_2_13_0,
               "the LibTorch bridge targets the Stable ABI of torch 2.13 or later");
@@ -1173,6 +1173,23 @@ class no_grad {
  private:
   bool previous_;
 };
+
+#if !TORCHLEAN_LIBTORCH_CUDA
+// A CPU-only SDK does not declare the device guard and stream shims, and its runtime does not
+// define them. The bridge then runs on the host, where no export reaches these: each fails.
+using CUDAGuardHandle = struct CUDAGuardOpaque*;
+using CUDAStreamGuardHandle = struct CUDAStreamGuardOpaque*;
+inline AOTITorchError aoti_torch_create_cuda_guard(std::int32_t, CUDAGuardHandle*) { return 1; }
+inline AOTITorchError aoti_torch_delete_cuda_guard(CUDAGuardHandle) { return 0; }
+inline AOTITorchError aoti_torch_cuda_guard_set_index(CUDAGuardHandle, std::int32_t) { return 1; }
+inline AOTITorchError aoti_torch_create_cuda_stream_guard(void*, std::int32_t,
+                                                          CUDAStreamGuardHandle*) {
+  return 1;
+}
+inline AOTITorchError aoti_torch_delete_cuda_stream_guard(CUDAStreamGuardHandle) { return 0; }
+inline AOTITorchError aoti_torch_get_current_cuda_stream(std::int32_t, void**) { return 1; }
+inline AOTITorchError torch_get_current_cuda_blas_handle(void**) { return 1; }
+#endif
 
 /// `c10::cuda::CUDAGuard`: CUDA device `index` is current while it lives, then the previous one.
 class cuda_guard {

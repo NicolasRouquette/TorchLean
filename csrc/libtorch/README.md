@@ -2,8 +2,9 @@
 
 We call ATen from C++ through the LibTorch Stable ABI introduced in torch 2.13. This lets us use
 the same build with torch 2.13 and later releases (see [Torch versions](#torch-versions)). It
-builds for CUDA with `-Kcuda=true`, or for a ROCm torch on AMD GPUs with `-Krocm=true`. Lean
-checks shapes and dispatches through the extern symbols. Native memory safety, torch's behavior
+builds for CUDA with `-Kcuda=true`, or for a ROCm torch on AMD GPUs with `-Krocm=true`. With a
+CPU-only SDK the same `-Kcuda=true` build runs on the host (see [The host bridge](#the-host-bridge)).
+Lean checks shapes and dispatches through the extern symbols. Native memory safety, torch's behavior
 and floating-point execution lie outside Lean's kernel.
 
 ## An example
@@ -140,6 +141,44 @@ selection, prerequisites, compiler controls, cache directories, and the build an
 The backend also links the toolkit's NVRTC and CUDA driver libraries, or in a ROCm build the
 wheel's hipRTC and HIP runtime. Generated custom operations compile their source with them at
 runtime, so they need no handwritten kernels.
+
+## The host bridge
+
+The bridge selects where it runs once, at its first query, and `LibTorch.deviceKind` reports the
+choice (`.cuda` or `.host`):
+
+| `TORCHLEAN_LIBTORCH_DEVICE` | CUDA-enabled SDK | CPU-only SDK |
+| --- | --- | --- |
+| unset | a visible CUDA device, and unavailable when none is visible | the host |
+| `cuda` | a visible CUDA device, and unavailable when none is visible | unavailable |
+| `cpu` | the host | the host |
+
+Any other value is unavailable, and `LibTorch.unavailableReason` says why. A CUDA-enabled SDK with
+no visible device never falls back to the host on its own.
+
+A build against a CPU-only SDK (pip's `+cpu` package directory) needs no CUDA toolkit, driver or
+NVRTC:
+
+```bash
+scripts/lake.sh -R -Kcuda=true -Klibtorch_home=/path/to/cpu/torch build torchlean_libtorch
+```
+
+On the host every buffer is a host tensor and ATen's CPU kernels compute. `Buffer.axpy` rounds once
+(`std::fma`). Allocator statistics and driver memory read zero, and `synchronize` and `emptyCache`
+return at once. Index 0 names the host in `setDevice` and `withDevice`. What only a CUDA device can
+do is refused, naming the feature: generated kernels (custom operations, configured-binary
+arithmetic, the reproducible matrix product, the tree kernels and every operation that launches a
+kernel from Lean), copies between devices, another device index and the allocator's memory
+fraction. An `IO` call returns the refusal as its error; an operation that is a pure function ends
+the process with the message, as it does for any native error. Graph replay stays eager.
+`Buffer.cudaAvailable` is false, so `Tree.Hylo.run` and `Tree.Unfold.run` take their host
+references. `LibTorch.requireNativeRuntime` accepts the host, and `LibTorch.requireCudaDevice`
+does not. `LibTorch.platform` reads `host` for a CPU-only SDK, which has no run in
+`Backend.Admission.runs`.
+
+The suite skips the CUDA checks on the host and runs `TorchLeanTest/CUDA/HostBridge.lean` instead
+(`gpu_checks host-bridge` alone): uploads, downloads and ATen's CPU arithmetic in binary64 against
+Lean's `Float`, the statistics, device 0, the refusals above through `IO`, and the tree runs.
 
 ## Torch versions
 
