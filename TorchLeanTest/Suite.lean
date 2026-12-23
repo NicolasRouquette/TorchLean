@@ -35,6 +35,7 @@ public import TorchLeanTest.CUDA.KernelGradient
 public import TorchLeanTest.CUDA.KernelIndex
 public import TorchLeanTest.CUDA.KernelStorage
 public import TorchLeanTest.CUDA.TableLookup
+public import TorchLeanTest.CUDA.DeviceInfo
 public import TorchLeanTest.CUDA.Selections
 public import TorchLeanTest.CUDA.IndexData
 public import TorchLeanTest.CUDA.TapeData
@@ -218,6 +219,8 @@ def checks : List Check :=
   , onBoth "CUDA.KernelIndex.run" CUDA.KernelIndex.run
   , onBoth "CUDA.KernelStorage.run" CUDA.KernelStorage.run
   , onBoth "CUDA.TableLookup.run" CUDA.TableLookup.run
+  , { name := "CUDA.DeviceInfo.run", run := do
+      CUDA.DeviceInfo.runHost; pure [CUDA.DeviceInfo.runDevices] }
   , onBoth "CUDA.Selections.run" CUDA.Selections.run
   , .host "CUDA.TapeData.run .cpu" (CUDA.TapeData.run .cpu)
   , onBoth "Verification.BlockRounding.run" TorchLeanTest.Verification.BlockRounding.run
